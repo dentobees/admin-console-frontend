@@ -217,7 +217,7 @@ function ClinicsInner() {
       {open && (
         <ClinicDrawer
           clinicId={open}
-          onClose={() => openClinic(null)}
+          onClose={() => { setJustCreated(null); openClinic(null); }}
           onPrev={idx > 0 ? () => openClinic(rows[idx - 1].id) : undefined}
           onNext={idx >= 0 && idx < rows.length - 1 ? () => openClinic(rows[idx + 1].id) : undefined}
           onChanged={load}
@@ -231,6 +231,7 @@ function ClinicsInner() {
             setNewAccount(false);
             if (didCreate) load();
           }}
+          onMaybeCreated={load}
           onOpenAccount={(id) => {
             setNewAccount(false);
             setJustCreated(id);

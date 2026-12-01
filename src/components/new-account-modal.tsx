@@ -3,8 +3,8 @@
 // a customer, then hand over the login details. Same modal pattern as
 // control-modal.tsx (focus trap, bottom sheet on phones, overlay click closes
 // unless busy). Two states in one modal: the form, then "Account created".
-// The temporary password lives only in this component's state and is cleared
-// when the modal closes.
+// The temporary password lives in this component's state (and, while shown, the DOM) and is cleared
+// when the modal closes. The clipboard keeps whatever was copied until the staff member copies something else.
 import { useEffect, useRef, useState } from 'react';
 import type { CreateAccountInput, CreateAccountResult } from '@/lib/types';
 import { apiSend, ApiError } from '@/lib/api';
@@ -20,7 +20,33 @@ const COUNTRIES: { code: CreateAccountInput['phoneCountry']; dial: string }[] = 
   { code: 'US', dial: '+1' },
 ];
 
+// Staff wait at most this long for the answer; past it the account may or may not exist.
+const REQUEST_TIMEOUT_MS = 20_000;
+export const MAYBE_CREATED = 'The account may have been created, but the answer was lost. Wait a minute and check the Clinics list before trying again.';
+
+/** A gateway or proxy answer with no message of ours in it (an empty statusText over HTTP/2, or a stock one). */
+const genericMessage = (m: string) => !m.trim() || /^(bad gateway|gateway timeout|service unavailable|internal server error)$/i.test(m.trim());
+
+/**
+ * What a failed create means for staff. The request may have reached the CRM before the answer was lost, so
+ * anything that is not a clear refusal (4xx with our own message, or a 5xx that says "nothing was created")
+ * reads as "may have been created", never as a plain failure that invites a blind retry into a 409.
+ */
+export function failureOutcome(e: unknown): { message: string; maybeCreated: boolean } {
+  if (e instanceof ApiError) {
+    const gateway = e.status === 502 || e.status === 503 || e.status === 504;
+    if (gateway && genericMessage(e.message)) return { message: MAYBE_CREATED, maybeCreated: true };
+    // C's own messages say whether anything was created; show them as they are, and refresh the list
+    // for the two kinds that say it may have been (timeout, lost answer).
+    return { message: e.message || 'Something went wrong.', maybeCreated: e.status === 504 || /may have been created/i.test(e.message) };
+  }
+  // A network failure, an abort, or a 2xx whose body was not JSON: the request may have been handled.
+  return { message: MAYBE_CREATED, maybeCreated: true };
+}
+
 const DEFAULT_LOGIN_URL = 'https://app.salestrackcrm.com/login';
+// Inlined at build time (NEXT_PUBLIC_*), so it is read once. Set it to the CRM's real sign-in page.
+const LOGIN_URL = process.env.NEXT_PUBLIC_CRM_LOGIN_URL || DEFAULT_LOGIN_URL;
 
 type FieldKey = 'ownerName' | 'email' | 'phone' | 'businessName' | 'password';
 type FieldErrors = Partial<Record<FieldKey, string>>;
@@ -53,11 +79,13 @@ function loginText(loginUrl: string, email: string, password: string) {
   ].join('\n');
 }
 
-export function NewAccountModal({ onClose, onOpenAccount }: {
+export function NewAccountModal({ onClose, onOpenAccount, onMaybeCreated }: {
   /** `created` is true when an account was made, so the page refreshes its list. */
   onClose: (created: boolean) => void;
   /** Called with the new clinic id; the page closes the modal and opens the drawer. */
   onOpenAccount: (clinicId: string) => void;
+  /** The result is uncertain (timeout, lost answer): the page reloads the list so staff can see whether it exists. */
+  onMaybeCreated?: () => void;
 }) {
   const [ownerName, setOwnerName] = useState('');
   const [email, setEmail] = useState('');
@@ -113,11 +141,17 @@ export function NewAccountModal({ onClose, onOpenAccount }: {
     inFlight.current = true;
     setBusy(true);
     setErr('');
+    const abort = new AbortController();
+    const timer = setTimeout(() => abort.abort(), REQUEST_TIMEOUT_MS);
     try {
-      const result = await apiSend<CreateAccountResult>('POST', '/crm/accounts', body);
+      const result = await apiSend<CreateAccountResult>('POST', '/crm/accounts', body, { signal: abort.signal });
       setCreated(result);
     } catch (x) {
-      setErr(`Couldn’t create the account: ${x instanceof ApiError ? x.message : 'network error'}`);
+      const out = failureOutcome(x);
+      setErr(out.maybeCreated ? out.message : `Couldn’t create the account: ${out.message}`);
+      if (out.maybeCreated) onMaybeCreated?.();
+    } finally {
+      clearTimeout(timer);
     }
     inFlight.current = false;
     setBusy(false);
@@ -125,9 +159,8 @@ export function NewAccountModal({ onClose, onOpenAccount }: {
 
   async function copy() {
     if (!created) return;
-    const loginUrl = process.env.NEXT_PUBLIC_CRM_LOGIN_URL || DEFAULT_LOGIN_URL;
     try {
-      await navigator.clipboard.writeText(loginText(loginUrl, created.email, password));
+      await navigator.clipboard.writeText(loginText(LOGIN_URL, created.email, password));
     } catch {
       setCopyFailed(true);
       return;
@@ -168,7 +201,7 @@ export function NewAccountModal({ onClose, onOpenAccount }: {
               <>
                 <p role="alert" style={{ color: 'var(--danger)', fontSize: 13, margin: '0 0 8px' }}>Couldn’t copy. Select the text below and copy it.</p>
                 <textarea className="textarea" readOnly rows={5} aria-label="Login details"
-                  value={loginText(process.env.NEXT_PUBLIC_CRM_LOGIN_URL || DEFAULT_LOGIN_URL, created.email, password)} />
+                  value={loginText(LOGIN_URL, created.email, password)} />
               </>
             )}
             <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 20, flexWrap: 'wrap' }}>
@@ -207,7 +240,7 @@ export function NewAccountModal({ onClose, onOpenAccount }: {
               <div>
                 <label className="field-label" htmlFor="na-password">Temporary password</label>
                 <div style={{ display: 'flex', gap: 8 }}>
-                  <input id="na-password" className="input" type={showPw ? 'text' : 'password'} value={password} onChange={setField('password', setPassword)} autoComplete="new-password" {...described('password')} />
+                  <input id="na-password" className="input" type={showPw ? 'text' : 'password'} value={password} onChange={setField('password', setPassword)} autoComplete="new-password" data-1p-ignore data-lpignore="true" data-form-type="other" {...described('password')} />
                   <button type="button" className="btn btn-secondary btn-sm" onClick={() => setShowPw((s) => !s)} aria-pressed={showPw} style={{ flex: 'none' }}>{showPw ? 'Hide' : 'Show'}</button>
                 </div>
                 {fieldErr('password')}

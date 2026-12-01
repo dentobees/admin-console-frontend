@@ -30,13 +30,14 @@ export async function apiGet<T>(path: string): Promise<T> {
   return res.json();
 }
 
-export async function apiSend<T>(method: string, path: string, body?: unknown): Promise<T> {
+export async function apiSend<T>(method: string, path: string, body?: unknown, opts?: { signal?: AbortSignal }): Promise<T> {
   if (MOCK) return mockSend<T>(method, path, body);
   const res = await fetch(`/api${path}`, {
     method,
     credentials: 'same-origin',
     headers: { 'content-type': 'application/json', 'x-admin-request': '1' },
     body: body !== undefined ? JSON.stringify(body) : undefined,
+    signal: opts?.signal,
   });
   if (!res.ok) throw await toError(res);
   return res.status === 204 ? (undefined as T) : res.json();

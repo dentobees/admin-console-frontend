@@ -11,6 +11,8 @@ component library.
 pnpm install
 pnpm dev:mock     # fixture data, no backend needed → http://localhost:3100
 pnpm dev          # proxies /api/* to the Rust admin-api (ADMIN_API_ORIGIN, default http://localhost:4100)
+# NEXT_PUBLIC_CRM_LOGIN_URL (build time, optional): the CRM sign-in page that "Copy login details" puts in the
+# hand-over text. Default https://app.salestrackcrm.com/login; set it to the same host as the CRM's PUBLIC_WEB_URL.
 pnpm test         # vitest
 pnpm typecheck
 pnpm build
